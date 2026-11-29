@@ -1,9 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { track } from "@vercel/analytics";
 import { IconArrow, IconCheck } from "./icons";
 import { useLang } from "./i18n";
+import { Turnstile, type TurnstileHandle } from "./turnstile";
+import {
+  APP_LOGIN_URL,
+  TRIAL_PRIVACY_URL,
+  trialTermsUrl,
+} from "@/lib/trial-consent";
 
 /**
  * Early-access capture. Submits to Web3Forms (a free, server-side form
@@ -22,6 +28,35 @@ const CONTACT_EMAIL =
 // Web3Forms is designed to work).
 const WEB3FORMS_KEY = process.env.NEXT_PUBLIC_WEB3FORMS_KEY;
 const WEB3FORMS_ENDPOINT = "https://api.web3forms.com/submit";
+
+/*
+ * Trial accounts straight from this form (app PRD §16.3). Only when the
+ * build has NEXT_PUBLIC_TRIAL_SIGNUP=1, and never for «Outro». With it unset
+ * the form is exactly the early-access form it has always been.
+ *
+ * With the box ticked, the message still goes to Web3Forms FIRST, unchanged.
+ * Only once that succeeded does the browser ask /api/trial (our server),
+ * which signs the request and passes it to the app. Whatever the app
+ * answers, the message has already arrived: the worst a visitor reads is
+ * «respondemos pessoalmente».
+ */
+const TRIAL_SIGNUP = process.env.NEXT_PUBLIC_TRIAL_SIGNUP === "1";
+// Cloudflare Turnstile public site key (safe in the page by design).
+const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
+// After the message went, how long we wait for Cloudflare's check.
+const CAPTCHA_WAIT_MS = 15_000;
+
+type TrialResult = "accepted" | "unavailable" | "skipped";
+
+/** v4 UUID, also where crypto.randomUUID is missing (older browsers). */
+function newRequestId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
 
 type AudienceKey = "noivos" | "planner" | "quinta" | "outro";
 
@@ -75,6 +110,24 @@ const COPY = {
     sentBody: "Recebemos o vosso pedido. Respondemos pessoalmente, em breve.",
     errorA: "Não foi possível enviar agora. Tenta de novo ou escreve para ",
     reassurance: "Sem compromisso. Respondemos pessoalmente.",
+    // trial account (only with NEXT_PUBLIC_TRIAL_SIGNUP=1)
+    trialBoxLead: "Criar já a minha conta de teste (15 dias, grátis).",
+    trialBoxA: " Li e aceito os ",
+    trialTerms: "Termos",
+    trialBoxB: " e a ",
+    trialPrivacy: "Política de privacidade",
+    trialBoxC: ".",
+    trialHint:
+      "Com a caixa marcada, além de recebermos a tua mensagem, tentamos criar-te já uma conta de teste: 15 dias para preparar o casamento todo (publicar o convite fica para quando passares a cliente) e um email para escolheres a palavra-passe.",
+    trialHoneypot: "Não preencher este campo",
+    acceptedTitle: "Pedido recebido",
+    acceptedA:
+      "Se a conta puder ser criada já, vais receber nos próximos minutos um email chamado «A tua conta Wedding OS» para escolheres a palavra-passe (o teste de 15 dias conta a partir de hoje) — espreita o spam. Se já tens conta no Wedding OS, ",
+    acceptedLogin: "entra aqui",
+    acceptedB:
+      ". Se não chegar nada, não precisas de fazer nada: a tua mensagem também nos chegou e respondemos pessoalmente.",
+    trialUnavailable:
+      "Não conseguimos tratar já da conta de teste. Não precisas de fazer nada: respondemos pessoalmente, em breve.",
     // email content
     mailSubject: "Pedido de acesso",
     mailNone: "(não indicado)",
@@ -119,6 +172,24 @@ const COPY = {
     sentBody: "We've received your request. We'll reply personally, soon.",
     errorA: "We couldn't send just now. Try again or write to ",
     reassurance: "No commitment. We reply personally.",
+    // trial account (only with NEXT_PUBLIC_TRIAL_SIGNUP=1)
+    trialBoxLead: "Create my trial account now (15 days, free).",
+    trialBoxA: " I've read and accept the ",
+    trialTerms: "Terms",
+    trialBoxB: " and the ",
+    trialPrivacy: "Privacy policy",
+    trialBoxC: ".",
+    trialHint:
+      "With the box ticked, as well as receiving your message, we'll try to set up a trial account for you right away: 15 days to prepare the whole wedding (publishing the invitation waits until you become a client) and an email to choose your password.",
+    trialHoneypot: "Leave this field empty",
+    acceptedTitle: "Request received",
+    acceptedA:
+      'If your account can be set up right away, an email called "Your Wedding OS account" will reach you within minutes so you can choose a password (the 15-day trial starts today) — check spam. If you already have a Wedding OS account, ',
+    acceptedLogin: "log in here",
+    acceptedB:
+      ". If nothing arrives, you don't need to do anything: your message reached us too and we'll reply personally.",
+    trialUnavailable:
+      "We couldn't set up the trial account just now. You don't need to do anything: we'll reply personally, soon.",
     // email content
     mailSubject: "Access request",
     mailNone: "(not specified)",
@@ -138,8 +209,24 @@ export function Waitlist() {
   const [date, setDate] = useState("");
   const [problems, setProblems] = useState<string[]>([]);
   const [status, setStatus] = useState<Status>("idle");
+  // Trial account (all inert unless TRIAL_SIGNUP).
+  const [wantsTrial, setWantsTrial] = useState(false);
+  const [requestId, setRequestId] = useState<string | null>(null);
+  const [honeypot, setHoneypot] = useState("");
+  const [trialResult, setTrialResult] = useState<TrialResult | null>(null);
+  const startedAt = useRef<number | null>(null);
+  const captchaToken = useRef<string | null>(null);
+  // When no token can come — Cloudflare's script did not load, no widget
+  // could be made, or Turnstile reported an error it never retries — the
+  // form stops waiting for one. A token that arrives later clears it.
+  const captchaFailed = useRef(false);
+  const turnstile = useRef<TurnstileHandle>(null);
+  const doneHeading = useRef<HTMLHeadingElement>(null);
 
   const isBusiness = audience === "planner" || audience === "quinta";
+  // The box shows for noivos, planner and quinta; it is never pre-ticked.
+  const trialMode = TRIAL_SIGNUP && audience !== "outro";
+  const trialOn = trialMode && wantsTrial;
   // What actually gets sent: the free-text value when "Outro" is chosen.
   const audienceLabel =
     audience === "outro"
@@ -164,15 +251,91 @@ export function Waitlist() {
       p === "noivos" ||
       p === "outro"
     )
+      // Read after hydration on purpose: the server HTML is the same for
+      // every visitor, and the URL only exists in the browser.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setAudience(p);
     else if (p === "venue") setAudience("quinta");
     else if (p === "couple") setAudience("noivos");
+  }, []);
+
+  // When the visitor started: a form sent in under 2 s is a bot (checked on
+  // our server, which then answers «respondemos pessoalmente»).
+  useEffect(() => {
+    if (TRIAL_SIGNUP) startedAt.current = performance.now();
   }, []);
 
   function toggleProblem(p: string) {
     setProblems((cur) =>
       cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p]
     );
+  }
+
+  function toggleTrial(on: boolean) {
+    setWantsTrial(on);
+    // One id per visit: Cloudflare's token is tied to it, and the app treats
+    // a repeat of the same id as the same request.
+    if (on && !requestId) setRequestId(newRequestId());
+    if (!on) {
+      captchaToken.current = null;
+      captchaFailed.current = false;
+    }
+  }
+
+  async function waitForCaptcha(): Promise<string | null> {
+    if (!TURNSTILE_SITE_KEY) return null;
+    const deadline = Date.now() + CAPTCHA_WAIT_MS;
+    while (
+      !captchaToken.current &&
+      !captchaFailed.current &&
+      Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return captchaToken.current;
+  }
+
+  // Asks our server for the trial account. Never throws: any problem is
+  // "unavailable", and the message has already gone through by now.
+  async function requestTrial(): Promise<TrialResult> {
+    try {
+      const token = await waitForCaptcha();
+      if (!token || !requestId) return "unavailable";
+      const res = await fetch("/api/trial", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          requestId,
+          audience,
+          name,
+          email,
+          weddingDate: date || undefined,
+          weddingsPerYear: isBusiness && weddings ? weddings : undefined,
+          problems,
+          locale: lang,
+          acceptedTerms: true,
+          captchaToken: token,
+          website: honeypot,
+          elapsedMs:
+            startedAt.current === null
+              ? 0
+              : Math.round(performance.now() - startedAt.current),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        result?: string;
+      };
+      return res.ok && data.result === "accepted" ? "accepted" : "unavailable";
+    } catch {
+      return "unavailable";
+    } finally {
+      // Each token works once; ask Cloudflare for a fresh one.
+      captchaToken.current = null;
+      turnstile.current?.reset();
+    }
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -215,11 +378,20 @@ export function Waitlist() {
         success?: boolean;
       };
       if (res.ok && data.success) {
+        // The message is in. Only now, and only with the box ticked, ask
+        // for the trial account. With TRIAL_SIGNUP unset: null, as before.
+        const trial: TrialResult | null = TRIAL_SIGNUP
+          ? trialOn
+            ? await requestTrial()
+            : "skipped"
+          : null;
         track("pedir_acesso", {
           via: "web3forms",
           motivos: problems.length,
           perfil: audience,
+          ...(trial ? { trial } : {}),
         });
+        setTrialResult(trial);
         setStatus("sent");
         return;
       }
@@ -230,6 +402,18 @@ export function Waitlist() {
   }
 
   const done = status === "sent";
+
+  // The form is replaced by the much shorter result, which then sits above
+  // the screen on a phone: bring the whole result into view, then put focus
+  // (and a screen reader) on its heading (second review, 29/11). Only with
+  // TRIAL_SIGNUP, so the form without it stays exactly as it was.
+  useEffect(() => {
+    const h = doneHeading.current;
+    if (!TRIAL_SIGNUP || !done || !h) return;
+    (h.parentElement ?? h).scrollIntoView({ block: "center" });
+    h.focus({ preventScroll: true });
+  }, [done]);
+
   const audienceKeys: AudienceKey[] = ["noivos", "planner", "quinta", "outro"];
 
   return (
@@ -256,16 +440,45 @@ export function Waitlist() {
               </ul>
             </div>
 
-            <div className="rounded-2xl bg-surface-50 p-6 sm:p-7">
+            {/* min-w-0 (only with TRIAL_SIGNUP, so the page without it is
+                byte-identical): the 300 px Cloudflare box must not widen the
+                grid column past the card on a phone. */}
+            <div
+              className={`${TRIAL_SIGNUP ? "min-w-0 " : ""}rounded-2xl bg-surface-50 p-6 sm:p-7`}
+            >
               {done ? (
                 <div className="flex flex-col items-center justify-center py-8 text-center">
                   <div className="flex h-12 w-12 items-center justify-center rounded-full bg-olive-100 text-olive-700">
                     <IconCheck className="h-6 w-6" />
                   </div>
-                  <h3 className="mt-4 font-display text-xl font-semibold text-ink-900">
-                    {t.sentTitle}
+                  <h3
+                    ref={doneHeading}
+                    tabIndex={TRIAL_SIGNUP ? -1 : undefined}
+                    className={`mt-4 font-display text-xl font-semibold text-ink-900${TRIAL_SIGNUP ? " focus:outline-none" : ""}`}
+                  >
+                    {trialResult === "accepted" ? t.acceptedTitle : t.sentTitle}
                   </h3>
-                  <p className="mt-2 text-sm text-ink-700">{t.sentBody}</p>
+                  {trialResult === "accepted" ? (
+                    // One text for every accepted request, account or not:
+                    // nobody can learn from it whether an email is registered.
+                    <p className="mt-2 text-sm leading-relaxed text-ink-700">
+                      {t.acceptedA}
+                      <a
+                        href={`${APP_LOGIN_URL}?lang=${lang}`}
+                        className="font-medium text-olive-700 underline underline-offset-2 transition-colors hover:text-olive-800"
+                      >
+                        {t.acceptedLogin}
+                      </a>
+                      {t.acceptedB}
+                    </p>
+                  ) : (
+                    <p className="mt-2 text-sm text-ink-700">{t.sentBody}</p>
+                  )}
+                  {trialResult === "unavailable" && (
+                    <p className="mt-2 text-sm leading-relaxed text-ink-700">
+                      {t.trialUnavailable}
+                    </p>
+                  )}
                 </div>
               ) : (
                 <form onSubmit={handleSubmit} className="space-y-4">
@@ -422,6 +635,90 @@ export function Waitlist() {
                       })}
                     </div>
                   </fieldset>
+
+                  {trialMode && (
+                    <div
+                      className={`relative rounded-xl border bg-[#111016] px-3 py-3 transition-colors ${
+                        wantsTrial ? "border-olive-500" : "border-ivory-300"
+                      }`}
+                    >
+                      <label className="flex cursor-pointer items-start gap-2.5 text-[13px] leading-snug text-ink-700">
+                        <span className="relative mt-px flex h-4 w-4 shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={wantsTrial}
+                            onChange={(e) => toggleTrial(e.target.checked)}
+                            aria-describedby="trial-hint"
+                            className="peer h-4 w-4 cursor-pointer appearance-none rounded border border-ink-500 bg-transparent transition-colors checked:border-olive-600 checked:bg-olive-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-olive-400"
+                          />
+                          <IconCheck className="pointer-events-none absolute inset-0 m-auto hidden h-3 w-3 text-[#17130a] peer-checked:block" />
+                        </span>
+                        <span>
+                          <span className="font-medium text-ink-900">
+                            {t.trialBoxLead}
+                          </span>
+                          {t.trialBoxA}
+                          <a
+                            href={trialTermsUrl(lang)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-medium text-olive-700 underline underline-offset-2 transition-colors hover:text-olive-800"
+                          >
+                            {t.trialTerms}
+                          </a>
+                          {t.trialBoxB}
+                          <a
+                            href={TRIAL_PRIVACY_URL}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-medium text-olive-700 underline underline-offset-2 transition-colors hover:text-olive-800"
+                          >
+                            {t.trialPrivacy}
+                          </a>
+                          {t.trialBoxC}
+                        </span>
+                      </label>
+                      <p
+                        id="trial-hint"
+                        className="mt-2 pl-[26px] text-xs leading-relaxed text-ink-500"
+                      >
+                        {t.trialHint}
+                      </p>
+                      {trialOn && TURNSTILE_SITE_KEY && requestId && (
+                        <Turnstile
+                          ref={turnstile}
+                          siteKey={TURNSTILE_SITE_KEY}
+                          cData={requestId}
+                          onToken={(tok) => {
+                            captchaToken.current = tok;
+                            // A token after an error: Turnstile's own retry
+                            // worked, so the form is no longer giving up.
+                            if (tok) captchaFailed.current = false;
+                          }}
+                          onFail={() => {
+                            captchaFailed.current = true;
+                          }}
+                        />
+                      )}
+                      {/* Hidden from people; bots fill it in. */}
+                      <div
+                        aria-hidden="true"
+                        className="absolute -left-[10000px] top-0 h-px w-px overflow-hidden"
+                      >
+                        <label>
+                          {t.trialHoneypot}
+                          <input
+                            type="text"
+                            name="website"
+                            tabIndex={-1}
+                            autoComplete="off"
+                            value={honeypot}
+                            onChange={(e) => setHoneypot(e.target.value)}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
 
                   <button
                     type="submit"

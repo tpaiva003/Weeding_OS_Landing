@@ -3,11 +3,16 @@
 import { Logo } from "./logo";
 import { IconInstagram } from "./icons";
 import { useLang } from "./i18n";
+import { TRIAL_PRIVACY_URL, trialTermsUrl } from "@/lib/trial-consent";
 
 const INSTAGRAM_URL = "https://instagram.com/weddingos.pt";
 // Current site language is passed along (?lang=) so the login opens in the
 // same language the visitor was reading.
 const LOGIN_BASE = "https://app.weddingos.pt/login";
+// The privacy and trial-terms links appear only once trial accounts are on
+// (NEXT_PUBLIC_TRIAL_SIGNUP=1): before that the terms page is not live yet,
+// and the footer stays exactly as it was.
+const TRIAL_SIGNUP = process.env.NEXT_PUBLIC_TRIAL_SIGNUP === "1";
 
 const COPY = {
   pt: {
@@ -40,6 +45,8 @@ const COPY = {
     madeWith: "Feito com cuidado, para o dia mais importante.",
     loginPrompt: "Já tens conta?",
     login: "Entrar",
+    privacy: "Privacidade",
+    terms: "Termos",
   },
   en: {
     tagline:
@@ -71,6 +78,8 @@ const COPY = {
     madeWith: "Made with care, for the most important day.",
     loginPrompt: "Already have an account?",
     login: "Log in",
+    privacy: "Privacy",
+    terms: "Terms",
   },
 };
 
@@ -88,6 +97,7 @@ export function SiteFooter() {
               {t.tagline}
             </p>
             <div className="mt-5 flex items-center gap-3">
+              {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- a jump to a section of the home page, also from other pages */}
               <a
                 href="/#acesso"
                 className="inline-flex items-center rounded-full bg-olive-700 px-5 py-2.5 text-sm font-semibold text-[#17130a] transition-colors hover:bg-olive-800"
@@ -139,6 +149,24 @@ export function SiteFooter() {
         <div className="mt-12 flex flex-col items-start justify-between gap-3 border-t border-ivory-300/70 pt-6 text-sm text-ink-500 sm:flex-row sm:items-center">
           <p>
             © {new Date().getFullYear()} Wedding OS. {t.rights}
+            {TRIAL_SIGNUP && (
+              <>
+                {" · "}
+                <a
+                  href={TRIAL_PRIVACY_URL}
+                  className="transition-colors hover:text-olive-700"
+                >
+                  {t.privacy}
+                </a>
+                {" · "}
+                <a
+                  href={trialTermsUrl(lang)}
+                  className="transition-colors hover:text-olive-700"
+                >
+                  {t.terms}
+                </a>
+              </>
+            )}
           </p>
           <p className="font-display text-olive-700">{t.madeWith}</p>
         </div>

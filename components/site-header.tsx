@@ -51,6 +51,7 @@ export function SiteHeader() {
       }`}
     >
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-5 sm:px-8">
+        {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- the logo goes home with a full page load */}
         <a href="/" className="flex items-center" aria-label="Wedding OS">
           <Logo />
         </a>
@@ -75,6 +76,7 @@ export function SiteHeader() {
           >
             {login}
           </a>
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- a jump to a section of the home page, also from other pages */}
           <a
             href="/#acesso"
             className="inline-flex items-center rounded-full bg-olive-700 px-5 py-2.5 text-sm font-semibold text-[#17130a] shadow-sm transition-colors hover:bg-olive-800"
@@ -143,6 +145,7 @@ export function SiteHeader() {
             >
               {login}
             </a>
+            {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- a jump to a section of the home page, also from other pages */}
             <a
               href="/#acesso"
               onClick={() => setOpen(false)}

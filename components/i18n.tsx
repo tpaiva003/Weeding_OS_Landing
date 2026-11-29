@@ -41,6 +41,9 @@ export function LanguageProvider({
     try {
       const stored = window.localStorage.getItem(STORAGE_KEY);
       if (stored === "pt" || stored === "en") {
+        // After hydration on purpose: the server always renders PT, and the
+        // saved choice only exists in the browser.
+        // eslint-disable-next-line react-hooks/set-state-in-effect
         setLangState(stored);
         return;
       }
