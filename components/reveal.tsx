@@ -30,6 +30,7 @@ export function Reveal({
     // Safety: if IntersectionObserver is unavailable, show content immediately
     // so a section is never left permanently hidden.
     if (typeof IntersectionObserver === "undefined") {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-off fallback for old browsers
       setVisible(true);
       return;
     }

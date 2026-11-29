@@ -163,6 +163,7 @@ export function AudiencePage({ segment }: { segment: Segment }) {
                     {t.ctaPrimary}
                     <IconArrow className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                   </a>
+                  {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- a jump to a section of the home page, also from other pages */}
                   <a
                     href="/#modulos"
                     className="inline-flex items-center justify-center rounded-full border border-olive-700/40 bg-white/[0.04] px-7 py-3.5 text-base font-semibold text-ink-900 transition-colors hover:bg-white/[0.08]"
