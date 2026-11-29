@@ -216,8 +216,11 @@ export function Waitlist() {
   const [trialResult, setTrialResult] = useState<TrialResult | null>(null);
   const startedAt = useRef<number | null>(null);
   const captchaToken = useRef<string | null>(null);
+  // Only when Cloudflare's script did not load (or no widget could be made):
+  // then no token can come and the form stops waiting for one.
   const captchaFailed = useRef(false);
   const turnstile = useRef<TurnstileHandle>(null);
+  const doneHeading = useRef<HTMLHeadingElement>(null);
 
   const isBusiness = audience === "planner" || audience === "quinta";
   // The box shows for noivos, planner and quinta; it is never pre-ticked.
@@ -398,6 +401,14 @@ export function Waitlist() {
   }
 
   const done = status === "sent";
+
+  // The form is replaced by the result: put focus (and a screen reader) on
+  // it, instead of losing it to the page. Only with TRIAL_SIGNUP, so the
+  // form without it stays exactly as it was.
+  useEffect(() => {
+    if (TRIAL_SIGNUP && done) doneHeading.current?.focus({ preventScroll: true });
+  }, [done]);
+
   const audienceKeys: AudienceKey[] = ["noivos", "planner", "quinta", "outro"];
 
   return (
@@ -424,13 +435,22 @@ export function Waitlist() {
               </ul>
             </div>
 
-            <div className="rounded-2xl bg-surface-50 p-6 sm:p-7">
+            {/* min-w-0 (only with TRIAL_SIGNUP, so the page without it is
+                byte-identical): the 300 px Cloudflare box must not widen the
+                grid column past the card on a phone. */}
+            <div
+              className={`${TRIAL_SIGNUP ? "min-w-0 " : ""}rounded-2xl bg-surface-50 p-6 sm:p-7`}
+            >
               {done ? (
                 <div className="flex flex-col items-center justify-center py-8 text-center">
                   <div className="flex h-12 w-12 items-center justify-center rounded-full bg-olive-100 text-olive-700">
                     <IconCheck className="h-6 w-6" />
                   </div>
-                  <h3 className="mt-4 font-display text-xl font-semibold text-ink-900">
+                  <h3
+                    ref={doneHeading}
+                    tabIndex={TRIAL_SIGNUP ? -1 : undefined}
+                    className={`mt-4 font-display text-xl font-semibold text-ink-900${TRIAL_SIGNUP ? " focus:outline-none" : ""}`}
+                  >
                     {trialResult === "accepted" ? t.acceptedTitle : t.sentTitle}
                   </h3>
                   {trialResult === "accepted" ? (
@@ -623,6 +643,7 @@ export function Waitlist() {
                             type="checkbox"
                             checked={wantsTrial}
                             onChange={(e) => toggleTrial(e.target.checked)}
+                            aria-describedby="trial-hint"
                             className="peer h-4 w-4 cursor-pointer appearance-none rounded border border-ink-500 bg-transparent transition-colors checked:border-olive-600 checked:bg-olive-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-olive-400"
                           />
                           <IconCheck className="pointer-events-none absolute inset-0 m-auto hidden h-3 w-3 text-[#17130a] peer-checked:block" />
@@ -652,7 +673,10 @@ export function Waitlist() {
                           {t.trialBoxC}
                         </span>
                       </label>
-                      <p className="mt-2 pl-[26px] text-xs leading-relaxed text-ink-500">
+                      <p
+                        id="trial-hint"
+                        className="mt-2 pl-[26px] text-xs leading-relaxed text-ink-500"
+                      >
                         {t.trialHint}
                       </p>
                       {trialOn && TURNSTILE_SITE_KEY && requestId && (
@@ -662,6 +686,9 @@ export function Waitlist() {
                           cData={requestId}
                           onToken={(tok) => {
                             captchaToken.current = tok;
+                            // A token after an error: Turnstile's own retry
+                            // worked, so the form is no longer giving up.
+                            if (tok) captchaFailed.current = false;
                           }}
                           onFail={() => {
                             captchaFailed.current = true;
