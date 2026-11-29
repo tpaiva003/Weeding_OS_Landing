@@ -27,6 +27,9 @@ const SCRIPT_SRC =
 // we ask for "compact" (150 px). ("flexible" is no help: its minimum is
 // also 300 px.)
 const NORMAL_WIDTH = 300;
+/** Error codes Turnstile retries on its own (generic client error, challenge
+ *  failure, challenge timed out); any other code never brings a token. */
+const RETRIED_ERROR = /^(300|600|1106)/;
 
 type TurnstileApi = {
   render: (
@@ -93,9 +96,10 @@ export function Turnstile({
   /** A token, or null when the last one expired, was used or errored. */
   onToken: (token: string | null) => void;
   /**
-   * The script did not load or the widget could not be created: no token
-   * will ever come. (A widget error is not this: Turnstile retries on its
-   * own and the token can still arrive, through onToken.)
+   * No token will come: the script did not load, the widget could not be
+   * created, or Turnstile reported an error it never retries (a wrong
+   * hostname or sitekey, an unsupported browser). An error it DOES retry is
+   * not this: the token can still arrive, through onToken.
    */
   onFail: () => void;
   ref?: Ref<TurnstileHandle>;
@@ -140,7 +144,16 @@ export function Turnstile({
           callback: (t: string) => token(t),
           "expired-callback": () => token(null),
           "timeout-callback": () => token(null),
-          "error-callback": () => token(null),
+          // Cloudflare's error-code table: 300xxx, 600xxx and 1106xx are
+          // retried by Turnstile itself, so the token may still come. Every
+          // other code (110200 wrong hostname, 1101xx sitekey, 110500
+          // browser…) never sends one: say so now instead of making the
+          // visitor wait out the 15 s (second review, 29/11). A later token
+          // still clears it (Waitlist's onToken).
+          "error-callback": (code?: string) => {
+            token(null);
+            if (!RETRIED_ERROR.test(String(code ?? ""))) fail();
+          },
         }) ?? null;
     } catch {
       id = null;

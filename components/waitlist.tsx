@@ -118,7 +118,7 @@ const COPY = {
     trialPrivacy: "Política de privacidade",
     trialBoxC: ".",
     trialHint:
-      "Com a caixa marcada, além de recebermos a tua mensagem, tentamos criar-te já uma conta de teste: 15 dias com tudo aberto e um email para escolheres a palavra-passe.",
+      "Com a caixa marcada, além de recebermos a tua mensagem, tentamos criar-te já uma conta de teste: 15 dias para preparar o casamento todo (publicar o convite fica para quando passares a cliente) e um email para escolheres a palavra-passe.",
     trialHoneypot: "Não preencher este campo",
     acceptedTitle: "Pedido recebido",
     acceptedA:
@@ -180,7 +180,7 @@ const COPY = {
     trialPrivacy: "Privacy policy",
     trialBoxC: ".",
     trialHint:
-      "With the box ticked, as well as receiving your message, we'll try to set up a trial account for you right away: 15 days with everything open and an email to choose your password.",
+      "With the box ticked, as well as receiving your message, we'll try to set up a trial account for you right away: 15 days to prepare the whole wedding (publishing the invitation waits until you become a client) and an email to choose your password.",
     trialHoneypot: "Leave this field empty",
     acceptedTitle: "Request received",
     acceptedA:
@@ -216,8 +216,9 @@ export function Waitlist() {
   const [trialResult, setTrialResult] = useState<TrialResult | null>(null);
   const startedAt = useRef<number | null>(null);
   const captchaToken = useRef<string | null>(null);
-  // Only when Cloudflare's script did not load (or no widget could be made):
-  // then no token can come and the form stops waiting for one.
+  // When no token can come — Cloudflare's script did not load, no widget
+  // could be made, or Turnstile reported an error it never retries — the
+  // form stops waiting for one. A token that arrives later clears it.
   const captchaFailed = useRef(false);
   const turnstile = useRef<TurnstileHandle>(null);
   const doneHeading = useRef<HTMLHeadingElement>(null);
@@ -402,11 +403,15 @@ export function Waitlist() {
 
   const done = status === "sent";
 
-  // The form is replaced by the result: put focus (and a screen reader) on
-  // it, instead of losing it to the page. Only with TRIAL_SIGNUP, so the
-  // form without it stays exactly as it was.
+  // The form is replaced by the much shorter result, which then sits above
+  // the screen on a phone: bring the whole result into view, then put focus
+  // (and a screen reader) on its heading (second review, 29/11). Only with
+  // TRIAL_SIGNUP, so the form without it stays exactly as it was.
   useEffect(() => {
-    if (TRIAL_SIGNUP && done) doneHeading.current?.focus({ preventScroll: true });
+    const h = doneHeading.current;
+    if (!TRIAL_SIGNUP || !done || !h) return;
+    (h.parentElement ?? h).scrollIntoView({ block: "center" });
+    h.focus({ preventScroll: true });
   }, [done]);
 
   const audienceKeys: AudienceKey[] = ["noivos", "planner", "quinta", "outro"];
